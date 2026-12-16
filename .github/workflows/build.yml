@@ -1,7 +1,7 @@
 name: Build Windows installer
 
 # Builds the Windows installer for a release tag of the private source repo, on a GitHub-hosted runner.
-# The source stays private: it is fetched with a read-only deploy key, and the key is not kept on disk
+# The source stays private: it is fetched with a read-only, single-repo token, which is not kept on disk
 # after checkout. Started by hand only (scripts/release-windows.sh in the source repo), never by
 # pull requests or pushes, so a fork cannot reach the secret.
 
@@ -39,7 +39,7 @@ jobs:
         with:
           repository: Tidepane-vibes/termspace
           ref: ${{ inputs.tag }}
-          ssh-key: ${{ secrets.SRC_DEPLOY_KEY }}
+          token: ${{ secrets.SRC_TOKEN }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4
