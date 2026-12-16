@@ -29,7 +29,6 @@ jobs:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
       # Cargo output carries source lines in warnings and errors, and this repo's logs are public.
       # The build writes to a file and the log shows a filtered tail only when it fails.
-      BUILD_LOG: ${{ runner.temp }}\build.log
     steps:
       - name: check the tag
         shell: pwsh
@@ -67,11 +66,12 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '16' || '1' }}
         run: |
-          npx tauri build --ci --target x86_64-pc-windows-msvc *> $env:BUILD_LOG
+          $log = Join-Path $env:RUNNER_TEMP 'build.log'
+          npx tauri build --ci --target x86_64-pc-windows-msvc *> $log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             Write-Host "build failed ($code). Filtered tail of the log (source lines are left out):"
-            Get-Content $env:BUILD_LOG |
+            Get-Content $log |
               Where-Object { $_ -notmatch '^\s*\d+\s*\|' -and $_ -notmatch '^\s*\|' -and $_ -notmatch '^\s*=\s' } |
               Select-Object -Last 150
             exit $code
