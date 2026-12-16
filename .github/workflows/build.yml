@@ -1,0 +1,124 @@
+name: Build Windows installer
+
+# Builds the Windows installer for a release tag of the private source repo, on a GitHub-hosted runner.
+# The source stays private: it is fetched with a read-only deploy key, and the key is not kept on disk
+# after checkout. Started by hand only (scripts/release-windows.sh in the source repo), never by
+# pull requests or pushes, so a fork cannot reach the secret.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag of the source repo, e.g. termspace-v0.1.19'
+        required: true
+        type: string
+      fast:
+        description: 'Check the pipeline only: thin LTO, not a release build'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      # The Visual Studio image ships LLVM; whisper-rs-sys needs libclang (bindgen).
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # Cargo output carries source lines in warnings and errors, and this repo's logs are public.
+      # The build writes to a file and the log shows a filtered tail only when it fails.
+      BUILD_LOG: ${{ runner.temp }}\build.log
+    steps:
+      - name: check the tag
+        shell: pwsh
+        run: |
+          if ('${{ inputs.tag }}' -notmatch '^termspace-v\d+\.\d+\.\d+$') { throw 'tag must look like termspace-v1.2.3' }
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Tidepane-vibes/termspace
+          ref: ${{ inputs.tag }}
+          ssh-key: ${{ secrets.SRC_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: record what is being built
+        shell: pwsh
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          $profile = if ('${{ inputs.fast }}' -eq 'true') { 'fast' } else { 'full' }
+          Set-Content -NoNewline -Path source-info.txt -Value "sha=$sha`nprofile=$profile`ntag=${{ inputs.tag }}"
+          Get-Content source-info.txt
+          rustc -vV
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: install dependencies
+        shell: pwsh
+        run: npm ci --silent
+
+      - name: build installer
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'thin' || 'fat' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '16' || '1' }}
+        run: |
+          npx tauri build --ci --target x86_64-pc-windows-msvc *> $env:BUILD_LOG
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Write-Host "build failed ($code). Filtered tail of the log (source lines are left out):"
+            Get-Content $env:BUILD_LOG |
+              Where-Object { $_ -notmatch '^\s*\d+\s*\|' -and $_ -notmatch '^\s*\|' -and $_ -notmatch '^\s*=\s' } |
+              Select-Object -Last 150
+            exit $code
+          }
+          Write-Host 'build ok'
+
+      # Fail before anything is uploaded if the embedded frontend could expose readable source.
+      - name: no sourcemaps in the frontend
+        shell: pwsh
+        run: |
+          $maps = Get-ChildItem dist -Recurse -File -Filter *.map
+          if ($maps) { throw "sourcemap files in dist: $($maps.Count)" }
+          $refs = Get-ChildItem dist -Recurse -File -Include *.js,*.css | Select-String -Pattern 'sourceMappingURL|sourcesContent' -List
+          if ($refs) { throw "sourcemap references in dist: $(@($refs).Count) file(s)" }
+          $home = Select-String -Path (Get-ChildItem dist -Recurse -File -Include *.js).FullName -Pattern '/Users/[A-Za-z0-9_.-]+/|C:\\Users\\[A-Za-z0-9_.-]+\\' -List
+          if ($home) { throw "a user home path is baked into the frontend: $(@($home).Count) file(s)" }
+          Write-Host "dist: $((Get-ChildItem dist -Recurse -File).Count) files, no sourcemaps, no user paths"
+
+      # A fresh Windows has no Visual C++ redistributable, so a shipped binary that imports one won't start.
+      - name: check binaries are x64 and need no Visual C++ runtime DLL
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          if (-not $vs) { throw 'vswhere found no Visual Studio or Build Tools' }
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Host*\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "no dumpbin.exe under $vs" }
+          $bad = $false
+          foreach ($exe in 'src-tauri/target/x86_64-pc-windows-msvc/release/tidepane.exe', 'src-tauri/resources/tidepane-daemon.exe') {
+            $machine = & $dumpbin.FullName /nologo /headers $exe | Select-String -Pattern 'machine \(' | Select-Object -First 1
+            Write-Host "$exe $machine"
+            if ("$machine" -notmatch '\(x64\)') { Write-Host "::error::$exe is not an x64 binary"; $bad = $true }
+            $deps = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            $runtime = $deps | Where-Object { $_ -match '^(msvcp|vcruntime|concrt|vcomp)\d*.*\.dll$' }
+            if ($runtime) { Write-Host "::error::$exe needs $($runtime -join ', ')"; $bad = $true }
+          }
+          if ($bad) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidepane-windows-installer
+          path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-info
+          path: source-info.txt
+          if-no-files-found: error
+          retention-days: 3
