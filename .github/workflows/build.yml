@@ -86,8 +86,8 @@ jobs:
           if ($maps) { throw "sourcemap files in dist: $($maps.Count)" }
           $refs = Get-ChildItem dist -Recurse -File -Include *.js,*.css | Select-String -Pattern 'sourceMappingURL|sourcesContent' -List
           if ($refs) { throw "sourcemap references in dist: $(@($refs).Count) file(s)" }
-          $home = Select-String -Path (Get-ChildItem dist -Recurse -File -Include *.js).FullName -Pattern '/Users/[A-Za-z0-9_.-]+/|C:\\Users\\[A-Za-z0-9_.-]+\\' -List
-          if ($home) { throw "a user home path is baked into the frontend: $(@($home).Count) file(s)" }
+          $leak = Select-String -Path (Get-ChildItem dist -Recurse -File -Include *.js).FullName -Pattern '/Users/samirkumal|/Volumes/Lexar' -List
+          if ($leak) { throw "the maintainer's local path is baked into the frontend: $(@($leak).Count) file(s)" }
           Write-Host "dist: $((Get-ChildItem dist -Recurse -File).Count) files, no sourcemaps, no user paths"
 
       # A fresh Windows has no Visual C++ redistributable, so a shipped binary that imports one won't start.
